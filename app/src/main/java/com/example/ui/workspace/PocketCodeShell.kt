@@ -356,7 +356,7 @@ fun PocketCodeShell(
             true
           }
           event.isCtrlPressed && event.key == Key.W -> {
-            state.activeTabPath?.let { viewModel.closeTab(it) }
+            state.activeTabPath?.let { viewModel.requestCloseTab(it) }
             true
           }
           event.isCtrlPressed && event.key == Key.N -> {
@@ -961,6 +961,35 @@ fun PocketCodeShell(
     }
   }
 
+  state.tabs
+    .firstOrNull { it.relativePath == state.pendingClosePath }
+    ?.let { tab ->
+      AlertDialog(
+        onDismissRequest = { viewModel.cancelCloseTab() },
+        title = { Text("Save changes to ${tab.name}?") },
+        text = { Text("Unsaved changes are lost if you don't save them.") },
+        confirmButton = {
+          TextButton(
+            onClick = { viewModel.saveAndCloseTab() },
+            modifier = Modifier.testTag("close_tab_save"),
+          ) {
+            Text("Save")
+          }
+        },
+        dismissButton = {
+          Row {
+            TextButton(
+              onClick = { viewModel.discardAndCloseTab() },
+              modifier = Modifier.testTag("close_tab_discard"),
+            ) {
+              Text("Don't Save")
+            }
+            TextButton(onClick = { viewModel.cancelCloseTab() }) { Text("Cancel") }
+          }
+        },
+      )
+    }
+
   if (showSnippetPicker) {
     SnippetPickerDialog(
       onInsertSnippet = { snippet -> editorController.insertSymbol(snippet.body) },
@@ -1372,7 +1401,7 @@ private fun EditorWorkspacePane(
         tabs = state.tabs,
         activeTabPath = state.activeTabPath,
         onSelectTab = { viewModel.selectTab(it) },
-        onCloseTab = { viewModel.closeTab(it) },
+        onCloseTab = { viewModel.requestCloseTab(it) },
       )
     }
 

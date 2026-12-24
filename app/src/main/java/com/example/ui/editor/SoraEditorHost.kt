@@ -127,23 +127,28 @@ class SoraEditorController {
     val type =
       if (useRegex) EditorSearcher.SearchOptions.TYPE_REGULAR_EXPRESSION
       else EditorSearcher.SearchOptions.TYPE_NORMAL
-    ed.searcher.search(query, EditorSearcher.SearchOptions(type, !matchCase))
+    // A half-typed regex such as "(" throws; keep it as "no matches" until it is complete.
+    runCatching { ed.searcher.search(query, EditorSearcher.SearchOptions(type, !matchCase)) }
+      .onFailure { ed.searcher.stopSearch() }
   }
 
   fun findNext() {
-    editor?.searcher?.gotoNext()
+    editor?.searcher?.takeIf { it.hasQuery() }?.gotoNext()
   }
 
   fun findPrevious() {
-    editor?.searcher?.gotoPrevious()
+    editor?.searcher?.takeIf { it.hasQuery() }?.gotoPrevious()
   }
 
   fun replaceCurrent(replacement: String) {
-    editor?.searcher?.replaceCurrentMatch(replacement)
+    val searcher = editor?.searcher?.takeIf { it.hasQuery() } ?: return
+    // A bad group reference in the replacement (e.g. "$9") throws.
+    runCatching { searcher.replaceCurrentMatch(replacement) }
   }
 
   fun replaceAll(replacement: String) {
-    editor?.searcher?.replaceAll(replacement)
+    val searcher = editor?.searcher?.takeIf { it.hasQuery() } ?: return
+    runCatching { searcher.replaceAll(replacement) }
   }
 
   fun stopSearch() {
@@ -187,6 +192,7 @@ fun SoraCodeEditorView(
   // left the new editor blank, and the first keystroke then overwrote the file with that blank.
   var loadedPath by remember(editorInstance) { mutableStateOf<String?>(null) }
   var loadedLanguage by remember(editorInstance) { mutableStateOf<CodeLanguage?>(null) }
+  var loadedRevision by remember(editorInstance) { mutableStateOf(0) }
   var lockedInfo by remember { mutableStateOf<String?>(null) }
 
   // Self-heal: Sora silently ignores all typing while isEditable is false (layout "busy"). If it
@@ -272,9 +278,9 @@ fun SoraCodeEditorView(
     }
   }
 
-  LaunchedEffect(tab.relativePath, editorInstance) {
+  LaunchedEffect(tab.relativePath, tab.revision, editorInstance) {
     val ed = editorInstance ?: return@LaunchedEffect
-    if (loadedPath != tab.relativePath) {
+    if (loadedPath != tab.relativePath || loadedRevision != tab.revision) {
       // suppressChangeRef must never stay true: while it is, typing never reaches the view
       // model and the editor looks frozen/unsaved. Always reset it, even if loading throws.
       suppressChangeRef[0] = true
@@ -287,6 +293,7 @@ fun SoraCodeEditorView(
         ed.setSelection(targetLine, targetCol)
         loadedPath = tab.relativePath
         loadedLanguage = tab.language
+        loadedRevision = tab.revision
         currentOnCursorChanged(targetLine + 1, targetCol + 1, "", ed.canUndo(), ed.canRedo())
       } finally {
         suppressChangeRef[0] = false

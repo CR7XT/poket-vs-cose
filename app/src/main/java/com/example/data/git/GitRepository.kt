@@ -123,7 +123,7 @@ class GitRepository(private val workspaceRoot: File) {
       }
       // Clone into clean workspace or subfolder named after repo
       val repoName =
-        cleanUrl.substringAfterLast('/').removeSuffix(".git").ifBlank { "cloned-repo" }
+        cleanUrl.trimEnd('/').substringAfterLast('/').removeSuffix(".git").ifBlank { "cloned-repo" }
       val targetDir =
         if (workspaceRoot.listFiles()?.isEmpty() != false) workspaceRoot
         else File(workspaceRoot, repoName)
@@ -255,8 +255,9 @@ class GitRepository(private val workspaceRoot: File) {
       when {
         line.startsWith("diff ") ||
           line.startsWith("index ") ||
-          line.startsWith("--- ") ||
-          line.startsWith("+++ ") -> {
+          // File headers only; inside a hunk "--- x" is a deleted line that starts with "-- ".
+          (oldLineNum == 0 && newLineNum == 0 &&
+            (line.startsWith("--- ") || line.startsWith("+++ "))) -> {
           result += GitDiffLine(DiffLineType.HEADER, text = line)
         }
         line.startsWith("@@") -> {

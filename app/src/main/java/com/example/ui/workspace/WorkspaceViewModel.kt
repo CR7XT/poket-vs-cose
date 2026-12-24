@@ -123,6 +123,8 @@ data class WorkspaceUiState(
   val aiError: String? = null,
   val statusMessage: String? = null,
   val errorMessage: String? = null,
+  /** A dirty tab the user asked to close; the UI asks what to do with its changes. */
+  val pendingClosePath: String? = null,
 ) {
   val activeTab: EditorTab?
     get() = tabs.firstOrNull { it.relativePath == activeTabPath }
@@ -141,6 +143,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
   val geminiChatClient = GeminiChatClient()
 
   private var fontSaveJob: Job? = null
+  private var searchJob: Job? = null
 
   private val _uiState =
     MutableStateFlow(
@@ -215,6 +218,29 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     _uiState.update {
       it.copy(tree = tree, allFilePaths = files, allFolderPaths = folders)
     }
+    reloadCleanTabs()
+  }
+
+  /** Picks up edits made by the terminal, git or tasks in open tabs that have no unsaved changes. */
+  private suspend fun reloadCleanTabs() {
+    _uiState.value.tabs
+      .filter { !it.isDirty && !it.isPhoneFile }
+      .forEach { tab ->
+        val disk = runCatching { repository.readFile(tab.relativePath) }.getOrNull() ?: return@forEach
+        if (disk == tab.savedContent) return@forEach
+        _uiState.update { state ->
+          state.copy(
+            tabs =
+              state.tabs.map {
+                if (it.relativePath == tab.relativePath && !it.isDirty) {
+                  it.copy(savedContent = disk, currentContent = disk, revision = it.revision + 1)
+                } else {
+                  it
+                }
+              }
+          )
+        }
+      }
   }
 
   fun openFile(relativePath: String, targetLine: Int? = null) {
@@ -275,6 +301,59 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
 
   fun selectTab(relativePath: String) {
     _uiState.update { it.copy(activeTabPath = relativePath) }
+    viewModelScope.launch { reloadCleanTabs() }
+  }
+
+  /** Close from the UI: never drops unsaved changes without asking. */
+  fun requestCloseTab(relativePath: String) {
+    val tab = _uiState.value.tabs.firstOrNull { it.relativePath == relativePath } ?: return
+    if (tab.isDirty) {
+      _uiState.update { it.copy(pendingClosePath = relativePath) }
+    } else {
+      closeTab(relativePath)
+    }
+  }
+
+  fun cancelCloseTab() {
+    _uiState.update { it.copy(pendingClosePath = null) }
+  }
+
+  fun discardAndCloseTab() {
+    val path = _uiState.value.pendingClosePath ?: return
+    cancelCloseTab()
+    closeTab(path)
+  }
+
+  fun saveAndCloseTab() {
+    val path = _uiState.value.pendingClosePath ?: return
+    cancelCloseTab()
+    val tab = _uiState.value.tabs.firstOrNull { it.relativePath == path } ?: return
+    viewModelScope.launch {
+      runCatching {
+        writeTab(tab)
+        closeTab(path)
+        refreshTreeInternal()
+        refreshGitInternal()
+      }.onFailure { err ->
+        _uiState.update { it.copy(errorMessage = err.localizedMessage ?: "Failed to save file") }
+      }
+    }
+  }
+
+  private suspend fun writeTab(tab: EditorTab) {
+    val treeUri = tab.phoneTreeUri
+    val docId = tab.phoneDocumentId
+    if (treeUri != null && docId != null) {
+      phoneAccessManager.writePhoneDocument(treeUri, docId, tab.currentContent)
+    } else {
+      repository.writeFile(tab.relativePath, tab.currentContent)
+    }
+  }
+
+  /** Marks exactly what was written as saved; text typed during the write stays dirty. */
+  private fun List<EditorTab>.markSaved(written: List<EditorTab>): List<EditorTab> = map { tab ->
+    val match = written.firstOrNull { it.relativePath == tab.relativePath }
+    if (match != null) tab.copy(savedContent = match.currentContent) else tab
   }
 
   fun closeTab(relativePath: String) {
@@ -369,20 +448,12 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     }
     viewModelScope.launch {
       runCatching {
-        dirtyTabs.forEach { tab ->
-          val treeUri = tab.phoneTreeUri
-          val docId = tab.phoneDocumentId
-          if (treeUri != null && docId != null) {
-            phoneAccessManager.writePhoneDocument(treeUri, docId, tab.currentContent)
-          } else {
-            repository.writeFile(tab.relativePath, tab.currentContent)
-          }
-        }
+        dirtyTabs.forEach { writeTab(it) }
         refreshTreeInternal()
         refreshGitInternal()
         _uiState.update { state ->
           state.copy(
-            tabs = state.tabs.map { it.copy(savedContent = it.currentContent) },
+            tabs = state.tabs.markSaved(dirtyTabs),
             statusMessage = "Saved ${dirtyTabs.size} file(s)",
             errorMessage = null,
           )
@@ -557,13 +628,13 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     viewModelScope.launch {
       runCatching {
         // Persist unsaved buffers first so exported zip matches editor state
-        _uiState.value.tabs.filter { it.isDirty }.forEach { tab ->
-          repository.writeFile(tab.relativePath, tab.currentContent)
-        }
+        // Phone files live outside the workspace and are not part of the archive.
+        val dirty = _uiState.value.tabs.filter { it.isDirty && !it.isPhoneFile }
+        dirty.forEach { writeTab(it) }
         val count = repository.exportZip(uri)
         _uiState.update { state ->
           state.copy(
-            tabs = state.tabs.map { it.copy(savedContent = it.currentContent) },
+            tabs = state.tabs.markSaved(dirty),
             statusMessage = "Exported $count file(s) to ZIP",
             errorMessage = null,
           )
@@ -578,11 +649,12 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     _uiState.update {
       it.copy(searchQuery = query, searchMatchCase = matchCase, isSearching = query.isNotBlank())
     }
+    searchJob?.cancel()
     if (query.isBlank()) {
       _uiState.update { it.copy(searchResults = emptyList(), isSearching = false) }
       return
     }
-    viewModelScope.launch {
+    searchJob = viewModelScope.launch {
       val results = repository.searchAcrossFiles(query, matchCase)
       _uiState.update { it.copy(searchResults = results, isSearching = false) }
     }
@@ -643,7 +715,10 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     viewModelScope.launch {
       runCatching {
         val updated = taskRepository.deleteTask(taskId)
+        refreshTreeInternal()
         _uiState.update { it.copy(tasks = updated, statusMessage = "Task removed") }
+      }.onFailure { err ->
+        _uiState.update { it.copy(errorMessage = err.localizedMessage ?: "Failed to delete task") }
       }
     }
   }
@@ -932,6 +1007,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
   }
 
   fun selectSidebarPanel(panel: SidebarPanel) {
+    refreshTree()
     if (panel == SidebarPanel.TERMINAL) {
       _uiState.update { it.copy(isBottomTerminalOpenLandscape = !it.isBottomTerminalOpenLandscape) }
       return
@@ -981,6 +1057,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
 
   fun selectPortraitDestination(destination: PortraitDestination) {
     _uiState.update { it.copy(portraitDestination = destination) }
+    refreshTree()
   }
 
   fun clearNotifications() {
@@ -1054,7 +1131,8 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
             gitSnapshot = snapshot,
             branchName = snapshot.branchName,
             gitBusy = false,
-            statusMessage = "Cloned repository successfully",
+            statusMessage =
+              "Cloned into " + url.trim().trimEnd('/').substringAfterLast('/').removeSuffix(".git"),
           )
         }
       }.onFailure { err ->

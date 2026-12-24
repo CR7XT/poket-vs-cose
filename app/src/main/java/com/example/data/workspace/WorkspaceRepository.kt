@@ -119,9 +119,14 @@ class WorkspaceRepository(private val context: Context) {
 
   suspend fun deleteEntry(relativePath: String): Unit =
     withContext(Dispatchers.IO) {
-      val target = resolveSafe(relativePath)
-      if (!target.exists()) return@withContext
-      if (!target.deleteRecursively()) throw IOException("Failed to delete $relativePath")
+      // Validate the parent only: resolving the entry itself would follow a symlink to its target.
+      val parent = resolveSafe(relativePath.substringBeforeLast('/', ""))
+      val name = relativePath.substringAfterLast('/')
+      if (name.isEmpty() || name == "." || name == "..") {
+        throw SecurityException("Invalid workspace path: $relativePath")
+      }
+      val target = File(parent, name)
+      if (!target.deleteTreeNoFollow()) throw IOException("Failed to delete $relativePath")
     }
 
   suspend fun searchAcrossFiles(query: String, matchCase: Boolean): List<SearchFileResult> =
@@ -153,7 +158,7 @@ class WorkspaceRepository(private val context: Context) {
       for (uri in uris) {
         val name = queryDisplayName(uri) ?: "imported_${System.currentTimeMillis()}.txt"
         val safeName = sanitizeName(name)
-        val dest = resolveSafe(safeName)
+        val dest = uniqueDestination(safeName)
         context.contentResolver.openInputStream(uri)?.use { input ->
           dest.outputStream().use { output -> input.copyTo(output) }
           count++
@@ -289,6 +294,18 @@ class WorkspaceRepository(private val context: Context) {
         collectFolderPaths(child, out)
       }
     }
+  }
+
+  /** "a.txt" -> "a (1).txt" when taken, so importing never silently overwrites a file. */
+  private fun uniqueDestination(name: String): File {
+    var candidate = resolveSafe(name)
+    val dot = name.lastIndexOf('.').takeIf { it > 0 } ?: name.length
+    var n = 1
+    while (candidate.exists()) {
+      candidate = resolveSafe("${name.substring(0, dot)} ($n)${name.substring(dot)}")
+      n++
+    }
+    return candidate
   }
 
   private fun queryDisplayName(uri: Uri): String? {

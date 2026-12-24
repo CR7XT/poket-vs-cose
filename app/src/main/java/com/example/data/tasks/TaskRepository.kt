@@ -73,42 +73,24 @@ class TaskRepository(private val workspaceRoot: File) {
       }.getOrDefault(emptyList())
     }
 
-  suspend fun saveTasks(tasks: List<IdeTask>): Unit =
+  /**
+   * Edits work on the raw JSON so that fields this app does not model (args, presentation, inputs…)
+   * survive. An unreadable file is reported instead of being overwritten.
+   */
+  private suspend fun editTasksFile(edit: (JSONArray) -> Unit): List<IdeTask> {
     withContext(Dispatchers.IO) {
-      val dir = tasksFile.parentFile
-      if (dir != null && !dir.exists()) dir.mkdirs()
-      val root = JSONObject().apply { put("version", "2.0.0") }
-      val arr = JSONArray()
-      tasks.forEach { task ->
-        val obj =
-          JSONObject().apply {
-            put("label", task.label.trim())
-            put("type", task.type.ifBlank { "shell" })
-            put("command", task.command.trim())
-            if (task.isDefault) {
-              put(
-                "group",
-                JSONObject().apply {
-                  put("kind", task.group.jsonValue)
-                  put("isDefault", true)
-                },
-              )
-            } else {
-              put("group", task.group.jsonValue)
-            }
-            if (task.cwd.isNotBlank()) {
-              put(
-                "options",
-                JSONObject().apply { put("cwd", task.cwd.trim()) },
-              )
-            }
-            put("problemMatcher", JSONArray())
+      ensureStarterTasksFile()
+      val root =
+        runCatching { JSONObject(tasksFile.readText(Charsets.UTF_8)) }
+          .getOrElse {
+            throw IllegalStateException(".vscode/tasks.json is not valid JSON. Fix it first.")
           }
-        arr.put(obj)
-      }
-      root.put("tasks", arr)
-      tasksFile.writeText(root.toString(2) + "\n", Charsets.UTF_8)
+      val arr = root.optJSONArray("tasks") ?: JSONArray().also { root.put("tasks", it) }
+      edit(arr)
+      tasksFile.writeText(root.toString(2).replace("\\/", "/") + "\n", Charsets.UTF_8)
     }
+    return loadTasks()
+  }
 
   suspend fun addTask(
     label: String,
@@ -116,28 +98,35 @@ class TaskRepository(private val workspaceRoot: File) {
     group: TaskGroup,
     cwd: String = "",
     isDefault: Boolean = false,
-  ): List<IdeTask> {
-    val existing = loadTasks()
-    val cleanedBase =
-      if (isDefault) existing.map { it.copy(isDefault = false) } else existing
-    val created =
-      IdeTask(
-        id = "${label.trim()}_${System.currentTimeMillis()}",
-        label = label.trim(),
-        command = command.trim(),
-        group = group,
-        cwd = cwd.trim(),
-        isDefault = isDefault,
-      )
-    val updated = cleanedBase + created
-    saveTasks(updated)
-    return updated
+  ): List<IdeTask> = editTasksFile { arr ->
+    if (isDefault) {
+      for (i in 0 until arr.length()) {
+        arr.optJSONObject(i)?.optJSONObject("group")?.put("isDefault", false)
+      }
+    }
+    val obj =
+      JSONObject()
+        .put("label", label.trim())
+        .put("type", "shell")
+        .put("command", command.trim())
+        .put(
+          "group",
+          if (isDefault) JSONObject().put("kind", group.jsonValue).put("isDefault", true)
+          else group.jsonValue,
+        )
+    if (cwd.isNotBlank()) obj.put("options", JSONObject().put("cwd", cwd.trim()))
+    arr.put(obj.put("problemMatcher", JSONArray()))
   }
 
-  suspend fun deleteTask(taskId: String): List<IdeTask> {
-    val updated = loadTasks().filterNot { it.id == taskId }
-    saveTasks(updated)
-    return updated
+  suspend fun deleteTask(taskId: String): List<IdeTask> = editTasksFile { arr ->
+    // Ids are "<label>_<index in file>", as assigned by loadTasks().
+    for (i in 0 until arr.length()) {
+      val label = arr.optJSONObject(i)?.optString("label")?.trim() ?: continue
+      if ("${label}_$i" == taskId) {
+        arr.remove(i)
+        break
+      }
+    }
   }
 
   fun buildExecutionCommand(task: IdeTask): String {

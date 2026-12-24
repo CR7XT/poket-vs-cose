@@ -45,16 +45,27 @@ import org.json.JSONTokener
 
 object CodeFormatter {
 
+  /** HTML elements that never have a closing tag, so must not indent what follows. */
+  private val VOID_TAG =
+    Regex(
+      """^<(area|base|br|col|embed|hr|img|input|link|meta|source|track|wbr)\b[^<]*>$""",
+      RegexOption.IGNORE_CASE,
+    )
+
   fun format(content: String, language: CodeLanguage, tabWidth: Int): Result<String> = runCatching {
     val normalized = content.replace("\r\n", "\n").replace("\r", "\n")
     when (language) {
       CodeLanguage.JSON -> {
         val trimmed = normalized.trim()
         if (trimmed.isEmpty()) return@runCatching ""
-        val parsed = JSONTokener(trimmed).nextValue()
+        val tokener = JSONTokener(trimmed)
+        val parsed = tokener.nextValue()
+        // Anything after the root value would be silently deleted by re-serializing.
+        require(tokener.nextClean() == 0.toChar()) { "Unexpected text after the JSON value" }
+        // org.json writes "/" as "\/", which mangles every URL and path.
         when (parsed) {
-          is JSONObject -> parsed.toString(tabWidth) + "\n"
-          is JSONArray -> parsed.toString(tabWidth) + "\n"
+          is JSONObject -> parsed.toString(tabWidth).replace("\\/", "/") + "\n"
+          is JSONArray -> parsed.toString(tabWidth).replace("\\/", "/") + "\n"
           else -> throw IllegalArgumentException("JSON root must be an object or array")
         }
       }
@@ -128,7 +139,8 @@ object CodeFormatter {
           trimmed.endsWith("/>") ||
             trimmed.startsWith("<!") ||
             trimmed.startsWith("<?") ||
-            trimmed.contains("</")
+            trimmed.contains("</") ||
+            VOID_TAG.containsMatchIn(trimmed)
         val isOpeningTag = trimmed.startsWith("<") && !isClosingTag && !isSelfClosing
         if (isOpeningTag) depth++
       }
