@@ -60,6 +60,8 @@ data class EditorTab(
   val selectedText: String = "",
   val phoneTreeUri: String? = null,
   val phoneDocumentId: String? = null,
+  /** Bumped when the content is replaced from outside the editor, so the view reloads it. */
+  val revision: Int = 0,
 ) {
   val isDirty: Boolean
     get() = savedContent != currentContent

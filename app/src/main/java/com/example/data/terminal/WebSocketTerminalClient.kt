@@ -22,6 +22,7 @@ class WebSocketTerminalClient(
   private val okHttpClient: OkHttpClient = OkHttpClient(),
 ) {
   private var webSocket: WebSocket? = null
+  @Volatile private var isTtyd = false
 
   private val _connectionState = MutableStateFlow<WsConnectionState>(WsConnectionState.Disconnected)
   val connectionState: StateFlow<WsConnectionState> = _connectionState.asStateFlow()
@@ -39,35 +40,47 @@ class WebSocketTerminalClient(
     _connectionState.value = WsConnectionState.Connecting
     appendOutput("\r\n[Connecting to $cleanUrl ...]\r\n")
 
-    val request = Request.Builder().url(cleanUrl).build()
+    isTtyd = false
+    val request =
+      Request.Builder().url(cleanUrl).header("Sec-WebSocket-Protocol", "tty").build()
     webSocket =
       okHttpClient.newWebSocket(
         request,
         object : WebSocketListener() {
+          // Late callbacks from a replaced socket must not overwrite the new one's state.
+          private fun isStale(socket: WebSocket) = socket !== this@WebSocketTerminalClient.webSocket
+
           override fun onOpen(webSocket: WebSocket, response: Response) {
+            if (isStale(webSocket)) return
+            isTtyd = response.header("Sec-WebSocket-Protocol") == "tty"
+            if (isTtyd) webSocket.send("""{"AuthToken":"","columns":80,"rows":24}""")
             _connectionState.value = WsConnectionState.Connected(cleanUrl)
             appendOutput("[Connected to external terminal]\r\n")
           }
 
           override fun onMessage(webSocket: WebSocket, text: String) {
+            if (isStale(webSocket)) return
             appendOutput(stripAnsiControlNoise(text))
           }
 
           override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+            if (isStale(webSocket)) return
             val decoded = bytes.utf8()
-            // ttyd binary protocol prefixes terminal output frames with '0'
-            val payload =
-              if (decoded.startsWith("0") && decoded.length > 1) decoded.drop(1) else decoded
+            // ttyd prefixes terminal output with '0'; other frames are title and preferences.
+            if (isTtyd && !decoded.startsWith("0")) return
+            val payload = if (isTtyd) decoded.drop(1) else decoded
             appendOutput(stripAnsiControlNoise(payload))
           }
 
           override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+            if (isStale(webSocket)) return
             val msg = t.localizedMessage ?: "WebSocket connection failed"
             _connectionState.value = WsConnectionState.Error(msg)
             appendOutput("\r\n[Error: $msg]\r\n")
           }
 
           override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+            if (isStale(webSocket)) return
             _connectionState.value = WsConnectionState.Disconnected
             appendOutput("\r\n[Connection closed ($code): $reason]\r\n")
           }
@@ -76,7 +89,7 @@ class WebSocketTerminalClient(
   }
 
   fun sendCommand(text: String) {
-    webSocket?.send(text)
+    webSocket?.send(if (isTtyd) "0$text" else text)
   }
 
   fun clearOutput() {
@@ -99,7 +112,8 @@ class WebSocketTerminalClient(
   }
 
   private fun stripAnsiControlNoise(raw: String): String =
-    raw.replace(Regex("""\u001B\[[0-9;?]*[A-Za-z]"""), "")
+    // CSI sequences (colours, cursor) and OSC sequences (window title).
+    raw.replace(Regex("""\u001B\[[0-9;?]*[A-Za-z]|\u001B\][^\u0007\u001B]*(\u0007|\u001B\\)"""), "")
 
   companion object {
     private const val MAX_BUFFER_CHARS = 48_000

@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Build
 import android.os.Environment
 import android.system.Os
+import com.example.data.workspace.deleteTreeNoFollow
 import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -143,7 +144,7 @@ class UbuntuRootfsManager(
           )
         }
 
-        if (rootfsDir.exists()) rootfsDir.deleteRecursively()
+        rootfsDir.deleteTreeNoFollow()
         rootfsDir.mkdirs()
 
         extractTarGzSafely(archiveFile, rootfsDir)
@@ -162,7 +163,7 @@ class UbuntuRootfsManager(
     }
 
   fun deleteRootfs() {
-    rootfsDir.deleteRecursively()
+    rootfsDir.deleteTreeNoFollow()
     rootfsDir.mkdirs()
     _state.value = RootfsInstallState.Idle
   }

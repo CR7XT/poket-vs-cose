@@ -264,70 +264,75 @@ fun TerminalPanel(
       }
     }
 
-    when (activeMode) {
-      TerminalMode.LOCAL_SH -> {
+    // The PTY views stay composed in every mode: disposing one kills its shell.
+    if (ptyTabs.isNotEmpty()) {
+      val shellShown = activeMode == TerminalMode.LOCAL_SH
+      Column(
+        modifier =
+          if (shellShown) Modifier.weight(1f).fillMaxWidth() else Modifier.hiddenButMeasured()
+      ) {
         // PTY Session Tabs
-        if (ptyTabs.isNotEmpty()) {
-          Row(
-            modifier =
-              Modifier.fillMaxWidth()
-                .background(palette.sidebarBg)
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 4.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-          ) {
-            ptyTabs.forEach { tab ->
-              val selected = tab.id == activePtyTabId
-              Row(
-                modifier =
-                  Modifier.clip(RoundedCornerShape(4.dp))
-                    .background(if (selected) palette.tabActiveBg else palette.tabInactiveBg)
-                    .border(0.5.dp, if (selected) palette.accent else palette.border, RoundedCornerShape(4.dp))
-                    .clickable { activePtyTabId = tab.id }
-                    .padding(start = 8.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-              ) {
-                Icon(Icons.Default.Terminal, contentDescription = null, tint = palette.addedFg, modifier = Modifier.size(13.dp))
-                Spacer(Modifier.width(5.dp))
-                Text(tab.title, color = palette.textPrimary, fontFamily = JetBrainsMonoFontFamily, fontSize = 11.sp)
-                if (ptyTabs.size > 1) {
-                  Spacer(Modifier.width(4.dp))
-                  Icon(
-                    Icons.Default.Close,
-                    contentDescription = "Close ${tab.title}",
-                    tint = palette.textMuted,
-                    modifier =
-                      Modifier.size(13.dp).clickable {
-                        ptyTabs.remove(tab)
-                        if (activePtyTabId == tab.id) {
-                          activePtyTabId = ptyTabs.lastOrNull()?.id ?: -1
-                        }
-                      },
-                  )
-                }
-              }
-            }
-          }
-        }
-
-        if (ptyTabs.isNotEmpty()) {
-          Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            ptyTabs.forEach { tab ->
-              val isActive = tab.id == activePtyTabId
-              androidx.compose.runtime.key(tab.id) {
-                TermuxPtyView(
-                  tab = tab,
-                  workspaceRoot = workspaceRoot,
-                  windowsCommandAliases = windowsCommandAliases,
-                  context = context,
-                  isVisible = isContainerVisible && isActive,
-                  modifier = if (isActive) Modifier.fillMaxSize() else Modifier.hiddenButMeasured(),
+        Row(
+          modifier =
+            Modifier.fillMaxWidth()
+              .background(palette.sidebarBg)
+              .horizontalScroll(rememberScrollState())
+              .padding(horizontal = 4.dp, vertical = 4.dp),
+          horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+          ptyTabs.forEach { tab ->
+            val selected = tab.id == activePtyTabId
+            Row(
+              modifier =
+                Modifier.clip(RoundedCornerShape(4.dp))
+                  .background(if (selected) palette.tabActiveBg else palette.tabInactiveBg)
+                  .border(0.5.dp, if (selected) palette.accent else palette.border, RoundedCornerShape(4.dp))
+                  .clickable { activePtyTabId = tab.id }
+                  .padding(start = 8.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Icon(Icons.Default.Terminal, contentDescription = null, tint = palette.addedFg, modifier = Modifier.size(13.dp))
+              Spacer(Modifier.width(5.dp))
+              Text(tab.title, color = palette.textPrimary, fontFamily = JetBrainsMonoFontFamily, fontSize = 11.sp)
+              if (ptyTabs.size > 1) {
+                Spacer(Modifier.width(4.dp))
+                Icon(
+                  Icons.Default.Close,
+                  contentDescription = "Close ${tab.title}",
+                  tint = palette.textMuted,
+                  modifier =
+                    Modifier.size(13.dp).clickable {
+                      ptyTabs.remove(tab)
+                      if (activePtyTabId == tab.id) {
+                        activePtyTabId = ptyTabs.lastOrNull()?.id ?: -1
+                      }
+                    },
                 )
               }
             }
           }
         }
+
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+          ptyTabs.forEach { tab ->
+            val isActive = tab.id == activePtyTabId
+            androidx.compose.runtime.key(tab.id) {
+              TermuxPtyView(
+                tab = tab,
+                workspaceRoot = workspaceRoot,
+                windowsCommandAliases = windowsCommandAliases,
+                context = context,
+                isVisible = isContainerVisible && shellShown && isActive,
+                modifier = if (isActive) Modifier.fillMaxSize() else Modifier.hiddenButMeasured(),
+              )
+            }
+          }
+        }
       }
+    }
+
+    when (activeMode) {
+      TerminalMode.LOCAL_SH -> Unit
 
       TerminalMode.PROOT_UBUNTU -> {
         ProotSetupPane(
